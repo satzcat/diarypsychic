@@ -15,7 +15,6 @@
 
     <section class="time-section" id="timelineSection">
       <div class="time-label">のぞき見タイム</div>
-
       <div class="selected-time" id="selectedTime">いま</div>
 
       <input
@@ -50,6 +49,35 @@
     </main>
 
     <main class="page" id="postPage">
+      <section class="post-form auth-form">
+        <h2>アカウント</h2>
+
+        <input
+          type="email"
+          id="authEmail"
+          class="text-input"
+          placeholder="メールアドレス"
+        />
+
+        <input
+          type="password"
+          id="authPassword"
+          class="text-input"
+          placeholder="パスワード"
+        />
+
+        <div class="modal-actions">
+          <button class="primary-btn" id="signupBtn" type="button">新規登録</button>
+          <button class="sub-btn" id="loginBtn" type="button">ログイン</button>
+        </div>
+
+        <div class="modal-actions single-row">
+          <button class="sub-btn" id="logoutBtn" type="button">ログアウト</button>
+        </div>
+
+        <p id="authStatus" class="auth-status">未ログイン</p>
+      </section>
+
       <div class="post-form">
         <h2>投稿する</h2>
 
@@ -81,18 +109,18 @@
     <main class="page profile-page" id="profilePage">
       <section class="profile-card">
         <div class="profile-avatar" id="profileAvatar">S</div>
-        <h2 class="profile-name" id="profileNickname">さつき</h2>
+        <h2 class="profile-name" id="profileNickname">ななし</h2>
         <p class="profile-id" id="profileUserId">@user0001</p>
 
         <div class="profile-info-list">
           <div class="profile-info-row">
             <span class="profile-info-label">職業</span>
-            <span class="profile-info-value" id="profileOccupation">学生</span>
+            <span class="profile-info-value" id="profileOccupation">ひみつ</span>
           </div>
 
           <div class="profile-info-row">
             <span class="profile-info-label">好きな〇〇</span>
-            <span class="profile-info-value" id="profileFavorite">好きなゲームは マインクラフト</span>
+            <span class="profile-info-value" id="profileFavorite">好きなゲームは 〇〇</span>
           </div>
         </div>
 
@@ -192,6 +220,6 @@
     </div>
   </div>
 
-  <script src="script.js"></script>
+  <script type="module" src="script.js"></script>
 </body>
 </html>

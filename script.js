@@ -1,6 +1,33 @@
-const timeSlider = document.getElementById("timeSlider");
-const selectedTime = document.getElementById("selectedTime");
+import { auth, db, storage } from "./firebase-config.js";
 
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/12.11.0/firebase-auth.js";
+
+import {
+  doc,
+  setDoc,
+  getDoc,
+  serverTimestamp,
+  collection,
+  addDoc,
+  query,
+  orderBy,
+  onSnapshot
+} from "https://www.gstatic.com/firebasejs/12.11.0/firebase-firestore.js";
+
+import {
+  ref,
+  uploadBytes,
+  getDownloadURL
+} from "https://www.gstatic.com/firebasejs/12.11.0/firebase-storage.js";
+
+const TIMELINE_LIMIT_MINUTES = 25 * 60;
+
+// 共通UI
 const navButtons = document.querySelectorAll(".nav-btn");
 const timelinePage = document.getElementById("timelinePage");
 const postPage = document.getElementById("postPage");
@@ -8,6 +35,8 @@ const profilePage = document.getElementById("profilePage");
 const timelineSection = document.getElementById("timelineSection");
 
 // タイムライン
+const timeSlider = document.getElementById("timeSlider");
+const selectedTime = document.getElementById("selectedTime");
 const timelineFeed = document.getElementById("timelineFeed");
 const userSearchInput = document.getElementById("userSearchInput");
 
@@ -17,6 +46,14 @@ const charCount = document.getElementById("charCount");
 const postImageInput = document.getElementById("postImageInput");
 const postImagePreview = document.getElementById("postImagePreview");
 const submitPostBtn = document.getElementById("submitPostBtn");
+
+// 認証
+const authEmail = document.getElementById("authEmail");
+const authPassword = document.getElementById("authPassword");
+const signupBtn = document.getElementById("signupBtn");
+const loginBtn = document.getElementById("loginBtn");
+const logoutBtn = document.getElementById("logoutBtn");
+const authStatus = document.getElementById("authStatus");
 
 // プロフィール表示
 const profileAvatar = document.getElementById("profileAvatar");
@@ -42,32 +79,84 @@ const occupationInput = document.getElementById("occupationInput");
 const favoriteCategoryInput = document.getElementById("favoriteCategoryInput");
 const favoriteContentInput = document.getElementById("favoriteContentInput");
 
-let avatarImageData = null;
-let postImagesData = [];
+let currentUser = null;
+let currentProfile = null;
+let postImageFiles = [];
+let allPosts = [];
 let relativeTimeTimer = null;
+let profileAvatarFile = null;
 
 const defaultProfile = {
-  avatar: "S",
-  avatarImage: null,
-  nickname: "さつき",
+  avatarText: "S",
+  avatarUrl: "",
+  nickname: "ななし",
   userId: "user0001",
-  occupation: "学生",
+  occupation: "ひみつ",
   favoriteCategory: "ゲーム",
-  favoriteContent: "マインクラフト"
+  favoriteContent: "〇〇"
 };
 
-const TIMELINE_LIMIT_MINUTES = 25 * 60;
+function escapeHtml(text) {
+  const div = document.createElement("div");
+  div.textContent = text ?? "";
+  return div.innerHTML;
+}
 
-// =========================
-// 時間スライダー
-// =========================
-function convertValueToTime(value) {
-  const v = Number(value);
+function sanitizeUserId(value) {
+  return (value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "")
+    .replace(/[^a-z0-9._-]/g, "")
+    .slice(0, 20);
+}
 
-  if (v <= 12) {
-    return { minutes: v * 5 };
+function showAlert(message) {
+  alert(message);
+}
+
+// -------------------------
+// タブ
+// -------------------------
+function showPage(pageName) {
+  timelinePage?.classList.remove("active");
+  postPage?.classList.remove("active");
+  profilePage?.classList.remove("active");
+
+  navButtons.forEach((btn) => btn.classList.remove("active"));
+
+  if (pageName === "timeline") {
+    timelinePage?.classList.add("active");
+    if (timelineSection) timelineSection.style.display = "block";
   }
 
+  if (pageName === "post") {
+    postPage?.classList.add("active");
+    if (timelineSection) timelineSection.style.display = "none";
+  }
+
+  if (pageName === "profile") {
+    profilePage?.classList.add("active");
+    if (timelineSection) timelineSection.style.display = "none";
+  }
+
+  document
+    .querySelector(`.nav-btn[data-page="${pageName}"]`)
+    ?.classList.add("active");
+}
+
+navButtons.forEach((button) => {
+  button.addEventListener("click", () => {
+    showPage(button.dataset.page);
+  });
+});
+
+// -------------------------
+// 時間
+// -------------------------
+function convertValueToTime(value) {
+  const v = Number(value);
+  if (v <= 12) return { minutes: v * 5 };
   return { hours: v - 12 };
 }
 
@@ -77,7 +166,6 @@ function formatTime(time) {
     if (time.minutes === 60) return "1時間前";
     return `${time.minutes}分前`;
   }
-
   return `${time.hours}時間前`;
 }
 
@@ -89,21 +177,23 @@ function timeToMinutes(time) {
 function getMinutesAgoFromCreatedAt(createdAt) {
   if (!createdAt) return 0;
 
-  const createdTime = new Date(createdAt).getTime();
-  const nowTime = Date.now();
+  let createdMs = 0;
 
-  if (Number.isNaN(createdTime)) return 0;
+  if (typeof createdAt?.toDate === "function") {
+    createdMs = createdAt.toDate().getTime();
+  } else {
+    createdMs = new Date(createdAt).getTime();
+  }
 
-  const diffMs = Math.max(0, nowTime - createdTime);
+  if (Number.isNaN(createdMs)) return 0;
+
+  const diffMs = Math.max(0, Date.now() - createdMs);
   return Math.floor(diffMs / (1000 * 60));
 }
 
 function formatMinutesAgo(totalMinutes) {
   if (totalMinutes <= 0) return "いま";
-
-  if (totalMinutes < 60) {
-    return `${totalMinutes}分前`;
-  }
+  if (totalMinutes < 60) return `${totalMinutes}分前`;
 
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
@@ -121,89 +211,176 @@ function formatMinutesAgo(totalMinutes) {
 }
 
 if (timeSlider && selectedTime) {
-  timeSlider.addEventListener("input", (e) => {
-    const time = convertValueToTime(e.target.value);
-    selectedTime.textContent = formatTime(time);
+  timeSlider.addEventListener("input", () => {
+    selectedTime.textContent = formatTime(convertValueToTime(timeSlider.value));
     renderTimeline();
   });
 
   selectedTime.textContent = formatTime(convertValueToTime(timeSlider.value));
 }
 
-// =========================
-// タブ切り替え
-// =========================
-function showPage(pageName) {
-  if (timelinePage) timelinePage.classList.remove("active");
-  if (postPage) postPage.classList.remove("active");
-  if (profilePage) profilePage.classList.remove("active");
-
-  navButtons.forEach((btn) => btn.classList.remove("active"));
-
-  if (pageName === "timeline") {
-    if (timelinePage) timelinePage.classList.add("active");
-    if (timelineSection) timelineSection.style.display = "block";
-  }
-
-  if (pageName === "post") {
-    if (postPage) postPage.classList.add("active");
-    if (timelineSection) timelineSection.style.display = "none";
-  }
-
-  if (pageName === "profile") {
-    if (profilePage) profilePage.classList.add("active");
-    if (timelineSection) timelineSection.style.display = "none";
-  }
-
-  const activeButton = document.querySelector(`.nav-btn[data-page="${pageName}"]`);
-  if (activeButton) activeButton.classList.add("active");
+// -------------------------
+// 認証
+// -------------------------
+function updateAuthStatus(user) {
+  if (!authStatus) return;
+  authStatus.textContent = user ? `ログイン中: ${user.email}` : "未ログイン";
 }
 
-navButtons.forEach((button) => {
-  button.addEventListener("click", () => {
-    showPage(button.dataset.page);
-  });
+signupBtn?.addEventListener("click", async () => {
+  try {
+    const email = authEmail.value.trim();
+    const password = authPassword.value.trim();
+
+    if (!email || !password) {
+      showAlert("メールアドレスとパスワードを入力してください。");
+      return;
+    }
+
+    await createUserWithEmailAndPassword(auth, email, password);
+    showAlert("登録できました。");
+  } catch (error) {
+    showAlert(error.message);
+  }
 });
 
-// =========================
-// プロフィール
-// =========================
-function sanitizeUserId(value) {
-  return (value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, "")
-    .replace(/[^a-z0-9._-]/g, "")
-    .slice(0, 20);
+loginBtn?.addEventListener("click", async () => {
+  try {
+    const email = authEmail.value.trim();
+    const password = authPassword.value.trim();
+
+    if (!email || !password) {
+      showAlert("メールアドレスとパスワードを入力してください。");
+      return;
+    }
+
+    await signInWithEmailAndPassword(auth, email, password);
+    showAlert("ログインできました。");
+  } catch (error) {
+    showAlert(error.message);
+  }
+});
+
+logoutBtn?.addEventListener("click", async () => {
+  try {
+    await signOut(auth);
+    showAlert("ログアウトしました。");
+  } catch (error) {
+    showAlert(error.message);
+  }
+});
+
+// -------------------------
+// 画像処理
+// -------------------------
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
 }
 
-function getSavedProfile() {
-  try {
-    const saved = localStorage.getItem("profileData");
-    const profile = saved ? JSON.parse(saved) : defaultProfile;
+function resizeSquareFile(file, size = 800, quality = 0.85) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    const img = new Image();
 
-    return {
-      ...defaultProfile,
-      ...profile,
-      userId: sanitizeUserId(profile.userId || defaultProfile.userId) || "user0001"
+    reader.onload = (e) => {
+      img.src = e.target.result;
     };
-  } catch (error) {
-    console.error("プロフィールの読み込みに失敗しました:", error);
-    return defaultProfile;
+
+    reader.onerror = reject;
+    img.onerror = reject;
+
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+
+      canvas.width = size;
+      canvas.height = size;
+
+      const sourceWidth = img.width;
+      const sourceHeight = img.height;
+      const sourceSize = Math.min(sourceWidth, sourceHeight);
+      const sx = (sourceWidth - sourceSize) / 2;
+      const sy = (sourceHeight - sourceSize) / 2;
+
+      ctx.drawImage(
+        img,
+        sx,
+        sy,
+        sourceSize,
+        sourceSize,
+        0,
+        0,
+        size,
+        size
+      );
+
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            reject(new Error("画像の変換に失敗しました。"));
+            return;
+          }
+
+          const resizedFile = new File(
+            [blob],
+            file.name.replace(/\.[^.]+$/, "") + ".jpg",
+            { type: "image/jpeg" }
+          );
+
+          resolve(resizedFile);
+        },
+        "image/jpeg",
+        quality
+      );
+    };
+
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadFileToStorage(file, path) {
+  const storageRef = ref(storage, path);
+  await uploadBytes(storageRef, file);
+  return getDownloadURL(storageRef);
+}
+
+// -------------------------
+// プロフィール
+// -------------------------
+async function fetchProfile(uid) {
+  const profileRef = doc(db, "users", uid);
+  const snap = await getDoc(profileRef);
+
+  if (!snap.exists()) {
+    const starter = { ...defaultProfile, createdAt: new Date().toISOString() };
+    await setDoc(profileRef, starter);
+    return starter;
   }
+
+  return {
+    ...defaultProfile,
+    ...snap.data()
+  };
 }
 
 function applyProfile(profile) {
+  if (!profile) profile = defaultProfile;
+
   if (profileAvatar) {
     profileAvatar.innerHTML = "";
 
-    if (profile.avatarImage) {
+    if (profile.avatarUrl) {
       const img = document.createElement("img");
-      img.src = profile.avatarImage;
+      img.src = profile.avatarUrl;
       img.alt = "プロフィール画像";
       profileAvatar.appendChild(img);
     } else {
-      profileAvatar.textContent = profile.avatar || "🙂";
+      profileAvatar.textContent = profile.avatarText || "🙂";
     }
   }
 
@@ -226,11 +403,11 @@ function applyProfile(profile) {
   }
 }
 
-function resetPreview(profile) {
+function resetAvatarPreview(profile) {
   if (!avatarPreview) return;
 
-  if (profile.avatarImage) {
-    avatarPreview.src = profile.avatarImage;
+  if (profile?.avatarUrl) {
+    avatarPreview.src = profile.avatarUrl;
     avatarPreview.style.display = "block";
   } else {
     avatarPreview.removeAttribute("src");
@@ -239,11 +416,11 @@ function resetPreview(profile) {
 }
 
 function openProfileModal() {
-  const currentProfile = getSavedProfile();
+  if (!currentProfile) return;
 
-  avatarImageData = currentProfile.avatarImage || null;
+  profileAvatarFile = null;
 
-  if (avatarInput) avatarInput.value = currentProfile.avatar || "";
+  if (avatarInput) avatarInput.value = currentProfile.avatarText || "";
   if (nicknameInput) nicknameInput.value = currentProfile.nickname || "";
   if (userIdInput) userIdInput.value = currentProfile.userId || "";
   if (occupationInput) occupationInput.value = currentProfile.occupation || "";
@@ -251,158 +428,102 @@ function openProfileModal() {
   if (favoriteContentInput) favoriteContentInput.value = currentProfile.favoriteContent || "";
   if (avatarFileInput) avatarFileInput.value = "";
 
-  resetPreview(currentProfile);
-
-  if (profileModal) profileModal.classList.remove("hidden");
+  resetAvatarPreview(currentProfile);
+  profileModal?.classList.remove("hidden");
 }
 
 function closeProfileModal() {
-  if (profileModal) profileModal.classList.add("hidden");
+  profileModal?.classList.add("hidden");
 }
 
-function saveProfile() {
-  const existingProfile = getSavedProfile();
-  const sanitizedId = sanitizeUserId(userIdInput?.value || "") || existingProfile.userId || "user0001";
+editProfileBtn?.addEventListener("click", openProfileModal);
+closeProfileModalBtn?.addEventListener("click", closeProfileModal);
 
-  const newProfile = {
-    avatar: avatarInput?.value.trim() || "🙂",
-    avatarImage: avatarImageData || existingProfile.avatarImage || null,
-    nickname: nicknameInput?.value.trim() || "ななし",
-    userId: sanitizedId,
-    occupation: occupationInput?.value.trim() || "ひみつ",
-    favoriteCategory: favoriteCategoryInput?.value.trim() || "〇〇",
-    favoriteContent: favoriteContentInput?.value.trim() || "〇〇"
-  };
+profileModal?.addEventListener("click", (e) => {
+  if (e.target === profileModal) closeProfileModal();
+});
 
-  try {
-    localStorage.setItem("profileData", JSON.stringify(newProfile));
-  } catch (error) {
-    alert("プロフィールの保存に失敗しました。");
+avatarFileInput?.addEventListener("change", async () => {
+  const file = avatarFileInput.files?.[0];
+  if (!file) return;
+
+  if (!file.type.startsWith("image/")) {
+    showAlert("画像ファイルを選んでください。");
     return;
   }
 
-  applyProfile(newProfile);
-  renderTimeline();
-  renderMyPosts();
-  closeProfileModal();
-}
+  try {
+    const resized = await resizeSquareFile(file, 300, 0.8);
+    profileAvatarFile = resized;
 
-// =========================
-// 画像共通
-// =========================
-function resizeSquareImage(file, callback, size = 600, quality = 0.85) {
-  const reader = new FileReader();
-  const img = new Image();
+    const previewDataUrl = await fileToDataUrl(resized);
+    avatarPreview.src = previewDataUrl;
+    avatarPreview.style.display = "block";
+  } catch (error) {
+    showAlert("プロフィール画像の読み込みに失敗しました。");
+  }
+});
 
-  reader.onload = (e) => {
-    img.src = e.target.result;
-  };
+saveProfileBtn?.addEventListener("click", async () => {
+  if (!currentUser) {
+    showAlert("ログインしてください。");
+    return;
+  }
 
-  img.onload = () => {
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
+  try {
+    const userId = sanitizeUserId(userIdInput?.value || "") || currentProfile?.userId || "user0001";
 
-    canvas.width = size;
-    canvas.height = size;
+    let avatarUrl = currentProfile?.avatarUrl || "";
 
-    const sourceWidth = img.width;
-    const sourceHeight = img.height;
-    const sourceSize = Math.min(sourceWidth, sourceHeight);
-    const sx = (sourceWidth - sourceSize) / 2;
-    const sy = (sourceHeight - sourceSize) / 2;
-
-    ctx.drawImage(
-      img,
-      sx,
-      sy,
-      sourceSize,
-      sourceSize,
-      0,
-      0,
-      size,
-      size
-    );
-
-    callback(canvas.toDataURL("image/jpeg", quality));
-  };
-
-  img.onerror = () => {
-    alert("画像の読み込みに失敗しました。");
-  };
-
-  reader.readAsDataURL(file);
-}
-
-// =========================
-// アイコン画像アップロード
-// =========================
-if (avatarFileInput) {
-  avatarFileInput.addEventListener("change", () => {
-    const file = avatarFileInput.files?.[0];
-    if (!file) return;
-
-    if (!file.type.startsWith("image/")) {
-      alert("画像ファイルを選んでください。");
-      return;
+    if (profileAvatarFile) {
+      avatarUrl = await uploadFileToStorage(
+        profileAvatarFile,
+        `avatars/${currentUser.uid}/avatar-${Date.now()}.jpg`
+      );
     }
 
-    resizeSquareImage(file, (dataUrl) => {
-      avatarImageData = dataUrl;
-
-      if (avatarPreview) {
-        avatarPreview.src = dataUrl;
-        avatarPreview.style.display = "block";
-      }
-    }, 200, 0.8);
-  });
-}
-
-// =========================
-// 投稿
-// =========================
-function normalizeLegacyPosts(posts) {
-  const now = Date.now();
-
-  return posts.map((post) => {
-    if (post.createdAt && post.userId) return post;
-
-    const legacyMinutes = typeof post.minutesAgo === "number" ? post.minutesAgo : 0;
-    const createdAt = post.createdAt || new Date(now - legacyMinutes * 60 * 1000).toISOString();
-
-    return {
-      ...post,
-      createdAt,
-      userId: sanitizeUserId(post.userId || defaultProfile.userId) || "user0001"
+    const newProfile = {
+      avatarText: avatarInput?.value.trim() || "🙂",
+      avatarUrl,
+      nickname: nicknameInput?.value.trim() || "ななし",
+      userId,
+      occupation: occupationInput?.value.trim() || "ひみつ",
+      favoriteCategory: favoriteCategoryInput?.value.trim() || "ゲーム",
+      favoriteContent: favoriteContentInput?.value.trim() || "〇〇",
+      updatedAt: serverTimestamp()
     };
-  });
-}
 
-function getSavedPosts() {
-  try {
-    const saved = localStorage.getItem("postsData");
-    const parsed = saved ? JSON.parse(saved) : [];
-    return normalizeLegacyPosts(parsed);
+    await setDoc(doc(db, "users", currentUser.uid), newProfile, { merge: true });
+
+    currentProfile = {
+      ...currentProfile,
+      ...newProfile
+    };
+
+    applyProfile(currentProfile);
+    renderMyPosts();
+    closeProfileModal();
+    showAlert("プロフィールを保存しました。");
   } catch (error) {
-    console.error("投稿の読み込みに失敗しました:", error);
-    return [];
+    console.error(error);
+    showAlert("プロフィールの保存に失敗しました。");
   }
-}
+});
 
-function savePosts(posts) {
-  localStorage.setItem("postsData", JSON.stringify(posts));
-}
-
+// -------------------------
+// 投稿
+// -------------------------
 function renderPostImagePreview() {
   if (!postImagePreview) return;
 
   postImagePreview.innerHTML = "";
 
-  postImagesData.forEach((imageSrc, index) => {
+  postImageFiles.forEach((file, index) => {
     const item = document.createElement("div");
     item.className = "image-preview-item";
 
     const img = document.createElement("img");
-    img.src = imageSrc;
+    img.src = URL.createObjectURL(file);
     img.alt = `選択画像 ${index + 1}`;
 
     const removeBtn = document.createElement("button");
@@ -410,7 +531,7 @@ function renderPostImagePreview() {
     removeBtn.className = "preview-remove-btn";
     removeBtn.textContent = "×";
     removeBtn.addEventListener("click", () => {
-      postImagesData.splice(index, 1);
+      postImageFiles.splice(index, 1);
       renderPostImagePreview();
     });
 
@@ -420,42 +541,102 @@ function renderPostImagePreview() {
   });
 }
 
-if (postText && charCount) {
-  postText.addEventListener("input", () => {
-    if (postText.value.length > 140) {
-      postText.value = postText.value.slice(0, 140);
-    }
+postText?.addEventListener("input", () => {
+  if (postText.value.length > 140) {
+    postText.value = postText.value.slice(0, 140);
+  }
+  if (charCount) {
     charCount.textContent = `${postText.value.length} / 140`;
-  });
-}
+  }
+});
 
-if (postImageInput) {
-  postImageInput.addEventListener("change", async () => {
-    const files = Array.from(postImageInput.files || []);
+postImageInput?.addEventListener("change", async () => {
+  const files = Array.from(postImageInput.files || []);
 
-    if (postImagesData.length + files.length > 4) {
-      alert("画像は4枚までです。");
-      postImageInput.value = "";
-      return;
-    }
+  if (postImageFiles.length + files.length > 4) {
+    showAlert("画像は4枚までです。");
+    postImageInput.value = "";
+    return;
+  }
 
+  try {
     for (const file of files) {
       if (!file.type.startsWith("image/")) continue;
-
-      await new Promise((resolve) => {
-        resizeSquareImage(file, (dataUrl) => {
-          postImagesData.push(dataUrl);
-          resolve();
-        }, 800, 0.82);
-      });
+      const resized = await resizeSquareFile(file, 1000, 0.82);
+      postImageFiles.push(resized);
     }
 
-    postImageInput.value = "";
     renderPostImagePreview();
-  });
-}
+    postImageInput.value = "";
+  } catch (error) {
+    showAlert("画像の読み込みに失敗しました。");
+  }
+});
 
-function createPostCard(post, showNickname = true) {
+submitPostBtn?.addEventListener("click", async () => {
+  if (!currentUser) {
+    showAlert("ログインしてください。");
+    return;
+  }
+
+  const text = postText?.value.trim() || "";
+
+  if (!text) {
+    showAlert("本文を入力してください。");
+    return;
+  }
+
+  if (text.length > 140) {
+    showAlert("140字以内で入力してください。");
+    return;
+  }
+
+  if (!currentProfile) {
+    showAlert("プロフィールの読み込みがまだ終わっていません。");
+    return;
+  }
+
+  try {
+    submitPostBtn.disabled = true;
+    submitPostBtn.textContent = "投稿中...";
+
+    const imageUrls = [];
+
+    for (const file of postImageFiles) {
+      const url = await uploadFileToStorage(
+        file,
+        `posts/${currentUser.uid}/${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`
+      );
+      imageUrls.push(url);
+    }
+
+    await addDoc(collection(db, "posts"), {
+      uid: currentUser.uid,
+      nickname: currentProfile.nickname || "ななし",
+      userId: currentProfile.userId || "user0001",
+      text,
+      images: imageUrls,
+      createdAt: serverTimestamp()
+    });
+
+    postText.value = "";
+    charCount.textContent = "0 / 140";
+    postImageFiles = [];
+    renderPostImagePreview();
+    showPage("timeline");
+  } catch (error) {
+    console.error(error);
+    showAlert("投稿に失敗しました。");
+  } finally {
+    submitPostBtn.disabled = false;
+    submitPostBtn.textContent = "投稿";
+  }
+});
+
+// -------------------------
+// 表示
+// -------------------------
+function createPostCard(post, isMyPost = false) {
   const card = document.createElement("div");
   card.className = "post-card";
 
@@ -467,7 +648,7 @@ function createPostCard(post, showNickname = true) {
 
   const user = document.createElement("span");
   user.className = "post-user";
-  user.textContent = showNickname ? (post.nickname || "ななし") : "わたし";
+  user.textContent = isMyPost ? "わたし" : (post.nickname || "ななし");
 
   const userId = document.createElement("span");
   userId.className = "post-user-id";
@@ -487,7 +668,7 @@ function createPostCard(post, showNickname = true) {
   text.textContent = post.text || "";
   card.appendChild(text);
 
-  if (post.images && post.images.length > 0) {
+  if (Array.isArray(post.images) && post.images.length > 0) {
     const imagesWrap = document.createElement("div");
     imagesWrap.className = "post-images";
 
@@ -507,24 +688,22 @@ function createPostCard(post, showNickname = true) {
 function renderTimeline() {
   if (!timelineFeed) return;
 
-  const posts = getSavedPosts();
   const selectedMinutes = timeToMinutes(convertValueToTime(timeSlider?.value || 0));
   const searchValue = sanitizeUserId(userSearchInput?.value || "");
 
   timelineFeed.innerHTML = "";
 
-  const filteredPosts = posts
+  const filtered = allPosts
     .filter((post) => {
       const minutesAgo = getMinutesAgoFromCreatedAt(post.createdAt);
-      const withinSelectedTime = minutesAgo <= selectedMinutes;
-      const withinTimelineLimit = minutesAgo <= TIMELINE_LIMIT_MINUTES;
+      const withinSelected = minutesAgo <= selectedMinutes;
+      const within25h = minutesAgo <= TIMELINE_LIMIT_MINUTES;
       const matchesSearch = !searchValue || (post.userId || "").includes(searchValue);
 
-      return withinSelectedTime && withinTimelineLimit && matchesSearch;
-    })
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      return withinSelected && within25h && matchesSearch;
+    });
 
-  if (filteredPosts.length === 0) {
+  if (filtered.length === 0) {
     timelineFeed.innerHTML = `
       <div class="empty-state">
         <div class="empty-icon">🔭</div>
@@ -535,22 +714,28 @@ function renderTimeline() {
     return;
   }
 
-  filteredPosts.forEach((post) => {
-    timelineFeed.appendChild(createPostCard(post, true));
+  filtered.forEach((post) => {
+    timelineFeed.appendChild(createPostCard(post, false));
   });
 }
 
 function renderMyPosts() {
   if (!myPostsList) return;
 
-  const profile = getSavedProfile();
-  const posts = getSavedPosts()
-    .filter((post) => (post.userId || "") === (profile.userId || ""))
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
   myPostsList.innerHTML = "";
 
-  if (posts.length === 0) {
+  if (!currentUser) {
+    myPostsList.innerHTML = `
+      <div class="post-card">
+        <p>ログインすると自分の投稿が見られます。</p>
+      </div>
+    `;
+    return;
+  }
+
+  const mine = allPosts.filter((post) => post.uid === currentUser.uid);
+
+  if (mine.length === 0) {
     myPostsList.innerHTML = `
       <div class="post-card">
         <p>まだ投稿がありません。</p>
@@ -559,86 +744,36 @@ function renderMyPosts() {
     return;
   }
 
-  posts.forEach((post) => {
-    myPostsList.appendChild(createPostCard(post, false));
+  mine.forEach((post) => {
+    myPostsList.appendChild(createPostCard(post, true));
   });
 }
 
-function submitPost() {
-  const text = postText?.value.trim() || "";
+userSearchInput?.addEventListener("input", renderTimeline);
 
-  if (!text) {
-    alert("本文を入力してください。");
-    return;
-  }
+// -------------------------
+// Firestore購読
+// -------------------------
+const postsQuery = query(
+  collection(db, "posts"),
+  orderBy("createdAt", "desc")
+);
 
-  if (text.length > 140) {
-    alert("140字以内で入力してください。");
-    return;
-  }
-
-  if (postImagesData.length > 4) {
-    alert("画像は4枚までです。");
-    return;
-  }
-
-  const profile = getSavedProfile();
-  const posts = getSavedPosts();
-
-  const newPost = {
-    id: Date.now(),
-    nickname: profile.nickname || "ななし",
-    userId: profile.userId || "user0001",
-    text,
-    images: [...postImagesData],
-    createdAt: new Date().toISOString()
-  };
-
-  posts.unshift(newPost);
-
-  try {
-    savePosts(posts);
-  } catch (error) {
-    alert("投稿の保存に失敗しました。画像が大きすぎるかもしれません。");
-    return;
-  }
-
-  if (postText) {
-    postText.value = "";
-  }
-  if (charCount) {
-    charCount.textContent = "0 / 140";
-  }
-
-  postImagesData = [];
-  renderPostImagePreview();
-
-  if (postImageInput) {
-    postImageInput.value = "";
-  }
+onSnapshot(postsQuery, (snapshot) => {
+  allPosts = snapshot.docs.map((docSnap) => ({
+    id: docSnap.id,
+    ...docSnap.data()
+  }));
 
   renderTimeline();
   renderMyPosts();
-  showPage("timeline");
-}
+});
 
-if (submitPostBtn) {
-  submitPostBtn.addEventListener("click", submitPost);
-}
-
-if (userSearchInput) {
-  userSearchInput.addEventListener("input", () => {
-    renderTimeline();
-  });
-}
-
-// =========================
-// 相対時間の自動更新
-// =========================
+// -------------------------
+// 相対時間更新
+// -------------------------
 function startRelativeTimeAutoRefresh() {
-  if (relativeTimeTimer) {
-    clearInterval(relativeTimeTimer);
-  }
+  if (relativeTimeTimer) clearInterval(relativeTimeTimer);
 
   relativeTimeTimer = setInterval(() => {
     renderTimeline();
@@ -646,52 +781,33 @@ function startRelativeTimeAutoRefresh() {
   }, 60 * 1000);
 }
 
-// =========================
-// イベント登録
-// =========================
-if (editProfileBtn) {
-  editProfileBtn.addEventListener("click", openProfileModal);
-}
+// -------------------------
+// 認証状態
+// -------------------------
+onAuthStateChanged(auth, async (user) => {
+  currentUser = user;
+  updateAuthStatus(user);
 
-if (closeProfileModalBtn) {
-  closeProfileModalBtn.addEventListener("click", closeProfileModal);
-}
+  if (!user) {
+    currentProfile = null;
+    applyProfile(defaultProfile);
+    renderMyPosts();
+    return;
+  }
 
-if (saveProfileBtn) {
-  saveProfileBtn.addEventListener("click", saveProfile);
-}
+  try {
+    currentProfile = await fetchProfile(user.uid);
+    applyProfile(currentProfile);
+    renderMyPosts();
+  } catch (error) {
+    console.error(error);
+    showAlert("プロフィールの読み込みに失敗しました。");
+  }
+});
 
-if (profileModal) {
-  profileModal.addEventListener("click", (e) => {
-    if (e.target === profileModal) {
-      closeProfileModal();
-    }
-  });
-}
-
-[
-  avatarInput,
-  nicknameInput,
-  userIdInput,
-  occupationInput,
-  favoriteCategoryInput,
-  favoriteContentInput
-]
-  .filter(Boolean)
-  .forEach((input) => {
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        saveProfile();
-      }
-    });
-  });
-
-// =========================
+// -------------------------
 // 初期表示
-// =========================
-applyProfile(getSavedProfile());
-renderTimeline();
-renderMyPosts();
+// -------------------------
+applyProfile(defaultProfile);
 showPage("timeline");
 startRelativeTimeAutoRefresh();
