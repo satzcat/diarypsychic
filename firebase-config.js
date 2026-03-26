@@ -7,7 +7,7 @@ const firebaseConfig = {
   apiKey: "AIzaSyALR16mW12MKjvdVQmmVFFcRR51ZpnNHz4",
   authDomain: "diarywhatnow.firebaseapp.com",
   projectId: "diarywhatnow",
-  storageBucket: "diarywhatnow.firebasestorage.app",
+  storageBucket: "diarywhatnow.appspot.com",
   messagingSenderId: "319188883780",
   appId: "1:319188883780:web:ee56d627b72a7529969f11",
   measurementId: "G-N8L299Q7C0"
